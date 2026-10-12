@@ -27,6 +27,23 @@ CREATE INDEX IF NOT EXISTS messages_user_id ON messages (telegram_user_id, id);
 """
 
 
+UPLOAD_COLUMNS = {
+    "original_filename": "TEXT", "stored_path": "TEXT", "mime_type": "TEXT",
+    "size_bytes": "INTEGER", "sha256": "TEXT",
+}
+
+
+def _migrate_upload_columns(connection):
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(messages)")}
+    if not UPLOAD_COLUMNS.keys() <= columns:
+        # Serialize migrations and recheck after locking for concurrent startups.
+        connection.execute("BEGIN IMMEDIATE")
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(messages)")}
+        for name, sql_type in UPLOAD_COLUMNS.items():
+            if name not in columns:
+                connection.execute(f"ALTER TABLE messages ADD COLUMN {name} {sql_type}")
+
+
 class ChatHistory:
     def __init__(self, path: Path, *, sensitive_values: tuple[str, ...] = ()):
         self.path = path
@@ -45,6 +62,7 @@ class ChatHistory:
             with closing(sqlite3.connect(self.path, timeout=0.2)) as connection:
                 with connection:
                     connection.executescript(SCHEMA)
+                    _migrate_upload_columns(connection)
                     return operation(connection)
         except (sqlite3.Error, OSError) as error:
             logger.warning("Chat history unavailable (%s)", type(error).__name__)
@@ -56,16 +74,20 @@ class ChatHistory:
     def record(self, *, telegram_user_id: int, telegram_username: str | None,
                chat_id: int, conversation_id: str | None, role: str,
                message_type: str, text: str | None = None,
-               filename: str | None = None) -> bool:
+               filename: str | None = None, original_filename: str | None = None,
+               stored_path: str | None = None, mime_type: str | None = None,
+               size_bytes: int | None = None, sha256: str | None = None) -> bool:
         def insert(connection):
             connection.execute(
                 """INSERT INTO messages
                 (created_at, telegram_user_id, telegram_username, chat_id,
-                 conversation_id, role, message_type, text, filename)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                 conversation_id, role, message_type, text, filename,
+                 original_filename, stored_path, mime_type, size_bytes, sha256)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (datetime.now(timezone.utc).isoformat(), telegram_user_id,
                  self._redact(telegram_username), chat_id, conversation_id, role,
-                 message_type, self._redact(text), self._redact(filename)),
+                 message_type, self._redact(text), self._redact(filename),
+                 self._redact(original_filename), stored_path, mime_type, size_bytes, sha256),
             )
             return True
         return self._run(insert) is True
@@ -91,13 +113,14 @@ class ChatHistory:
     def export_csv(self, telegram_user_id: int) -> bytes | None:
         def select(connection):
             rows = connection.execute(
-                """SELECT created_at, role, message_type, text, filename, conversation_id
+                """SELECT created_at, role, message_type, text, filename, conversation_id,
+                original_filename, stored_path, mime_type, size_bytes, sha256
                 FROM messages WHERE telegram_user_id = ? ORDER BY id""",
                 (telegram_user_id,),
             )
             output = io.StringIO(newline="")
             writer = csv.writer(output)
-            writer.writerow(["timestamp", "role", "message_type", "text", "filename", "conversation_id"])
+            writer.writerow(["timestamp", "role", "message_type", "text", "filename", "conversation_id", *UPLOAD_COLUMNS])
             for row in rows:
                 # Prevent spreadsheet formula execution in exported user content.
                 writer.writerow([

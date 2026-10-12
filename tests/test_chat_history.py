@@ -1,4 +1,5 @@
 import csv
+from contextlib import closing
 import io
 import sqlite3
 import tempfile
@@ -9,7 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from english_tony_bot import bot
 from english_tony_bot.config import Settings
-from english_tony_bot.storage.chat_history import ChatHistory
+from english_tony_bot.storage.chat_history import ChatHistory, UPLOAD_COLUMNS
 
 
 class StorageTests(unittest.TestCase):
@@ -36,9 +37,9 @@ class StorageTests(unittest.TestCase):
         self.assertTrue(ChatHistory(self.path).initialize())
         self.assertTrue(self.history.initialize())
         self.assertEqual(len(self.rows()), 1)
-        with sqlite3.connect(self.path) as connection:
+        with closing(sqlite3.connect(self.path)) as connection, connection:
             columns = {row[1] for row in connection.execute("PRAGMA table_info(messages)")}
-        self.assertEqual(columns, {"id", "created_at", "telegram_user_id", "telegram_username", "chat_id", "conversation_id", "role", "message_type", "text", "filename"})
+        self.assertEqual(columns, {"id", "created_at", "telegram_user_id", "telegram_username", "chat_id", "conversation_id", "role", "message_type", "text", "filename", *UPLOAD_COLUMNS})
 
     def test_user_assistant_and_metadata(self):
         self.assertTrue(self.record(text="Привет"))
@@ -47,7 +48,7 @@ class StorageTests(unittest.TestCase):
         self.assertEqual([r["role"] for r in rows], ["user", "assistant"])
         self.assertEqual([r["text"] for r in rows], ["Привет", "Ответ"])
         self.assertTrue(all(r["conversation_id"] == "conv_test" for r in rows))
-        with sqlite3.connect(self.path) as connection:
+        with closing(sqlite3.connect(self.path)) as connection, connection:
             metadata = connection.execute("SELECT telegram_user_id, telegram_username, chat_id FROM messages").fetchall()
         self.assertEqual(metadata, [(123, "person", 123), (123, "person", 123)])
 
@@ -75,7 +76,7 @@ class StorageTests(unittest.TestCase):
         self.record(user=456, text="OTHER USER PRIVATE")
         rows = self.rows()
         self.assertEqual(len(rows), 1)
-        self.assertEqual(list(rows[0]), ["timestamp", "role", "message_type", "text", "filename", "conversation_id"])
+        self.assertEqual(list(rows[0]), ["timestamp", "role", "message_type", "text", "filename", "conversation_id", *UPLOAD_COLUMNS])
         self.assertEqual(rows[0]["text"], 'Привет, "мир"\nСтрока')
         self.assertNotIn(b"OTHER USER PRIVATE", self.history.export_csv(123))
 
@@ -87,7 +88,7 @@ class StorageTests(unittest.TestCase):
     def test_configured_secrets_are_redacted(self):
         self.history = ChatHistory(self.path, sensitive_values=("test-token", "test-key"))
         self.record(text="test-token test-key", filename="test-key.txt")
-        with sqlite3.connect(self.path) as connection:
+        with closing(sqlite3.connect(self.path)) as connection, connection:
             text, filename = connection.execute("SELECT text, filename FROM messages").fetchone()
         self.assertEqual(text, "[REDACTED] [REDACTED]")
         self.assertEqual(filename, "[REDACTED].txt")
@@ -107,7 +108,7 @@ class StorageTests(unittest.TestCase):
 
     def test_locked_database_recovers_without_losing_existing_rows(self):
         self.record(text="old")
-        with sqlite3.connect(self.path) as connection:
+        with closing(sqlite3.connect(self.path)) as connection, connection:
             connection.execute("BEGIN EXCLUSIVE")
             with self.assertLogs("english_tony_bot.storage.chat_history", level="WARNING"):
                 self.assertFalse(self.record(text="blocked"))

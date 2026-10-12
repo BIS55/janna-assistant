@@ -21,6 +21,7 @@ from telegram.ext import (
 from .config import Settings
 from .history_handlers import export_history, show_stats
 from .storage.chat_history import ChatHistory
+from .storage.uploads import UploadStore
 
 
 # =========================================================
@@ -38,11 +39,12 @@ CONVERSATIONS_FILE = Path("data/conversations.json")
 SYSTEM_PROMPT = ""
 conversations = {}
 chat_history = None
+upload_store = None
 
 
 def initialize(settings: Settings, openai_client=None) -> None:
     """Prepare one bot process; injected clients allow offline tests."""
-    global client, TELEGRAM_BOT_TOKEN, OPENAI_API_KEY, OPENAI_MODEL, chat_history
+    global client, TELEGRAM_BOT_TOKEN, OPENAI_API_KEY, OPENAI_MODEL, chat_history, upload_store
     global ALLOWED_TELEGRAM_USER_IDS, CONVERSATIONS_FILE, SYSTEM_PROMPT, conversations
     TELEGRAM_BOT_TOKEN = settings.telegram_bot_token
     OPENAI_API_KEY = settings.openai_api_key
@@ -66,6 +68,10 @@ def initialize(settings: Settings, openai_client=None) -> None:
         sensitive_values=(settings.telegram_bot_token or "", settings.openai_api_key or ""),
     )
     chat_history.initialize()
+    upload_store = UploadStore(
+        settings.data_dir, max_size_bytes=MAX_FILE_SIZE, enabled=settings.save_uploads,
+        sensitive_values=(settings.telegram_bot_token or "", settings.openai_api_key or ""),
+    )
 
 
 SUPPORTED_EXTENSIONS = {
@@ -640,7 +646,7 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await show_stats(update, chat_history)
 
 
-async def logged_request(update, content, message_type, text=None, filename=None):
+async def logged_request(update, content, message_type, text=None, filename=None, upload=None):
     """Record accepted input and generated answer without storing file bytes."""
     user = update.effective_user
     metadata = dict(
@@ -656,7 +662,7 @@ async def logged_request(update, content, message_type, text=None, filename=None
     finally:
         await asyncio.to_thread(
             chat_history.record, **metadata, conversation_id=conversation_id,
-            role="user", text=text,
+            role="user", text=text, **(upload or {}),
         )
     result = await ask_openai(user.id, content)
     await asyncio.to_thread(
@@ -769,6 +775,10 @@ async def handle_photo(
             .download_as_bytearray()
         )
 
+        upload = await asyncio.to_thread(
+            upload_store.save, image_bytes, original_filename="photo.jpg", mime_type="image/jpeg",
+        )
+
         image_base64 = (
             base64.b64encode(
                 image_bytes
@@ -805,7 +815,7 @@ async def handle_photo(
                     "text": prompt,
                 },
             ],
-            message_type="photo", text=message.caption, filename=None,
+            message_type="photo", text=message.caption, filename=None, upload=upload,
         )
 
         await send_result(
@@ -926,6 +936,10 @@ async def handle_document(
             "application/octet-stream"
         )
 
+        upload = await asyncio.to_thread(
+            upload_store.save, file_bytes, original_filename=file_name, mime_type=mime_type,
+        )
+
         prompt = (
             message.caption
             or
@@ -957,7 +971,7 @@ async def handle_document(
                     "text": prompt,
                 },
             ],
-            message_type="document", text=message.caption, filename=file_name,
+            message_type="document", text=message.caption, filename=file_name, upload=upload,
         )
 
         await send_result(
