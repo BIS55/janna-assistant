@@ -14,11 +14,13 @@ class Settings:
     openai_model: str = "gpt-5.6-terra"
     allowed_telegram_user_ids: frozenset[str] = frozenset()
     data_dir: Path = Path("data")
+    save_uploads: bool = True
 
     @classmethod
     def from_env(cls) -> "Settings":
         load_dotenv()
         return cls(
+            save_uploads=os.getenv("SAVE_UPLOADS", "true").strip().lower() in {"true", "1", "yes", "on"},
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN"),
             openai_api_key=os.getenv("OPENAI_API_KEY"),
             openai_model=os.getenv("OPENAI_MODEL", "gpt-5.6-terra"),
