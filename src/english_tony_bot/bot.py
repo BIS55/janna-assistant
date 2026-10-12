@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import io
 import json
@@ -18,6 +19,8 @@ from telegram.ext import (
 )
 
 from .config import Settings
+from .history_handlers import export_history, show_stats
+from .storage.chat_history import ChatHistory
 
 
 # =========================================================
@@ -34,11 +37,12 @@ ALLOWED_TELEGRAM_USER_IDS = set()
 CONVERSATIONS_FILE = Path("data/conversations.json")
 SYSTEM_PROMPT = ""
 conversations = {}
+chat_history = None
 
 
 def initialize(settings: Settings, openai_client=None) -> None:
     """Prepare one bot process; injected clients allow offline tests."""
-    global client, TELEGRAM_BOT_TOKEN, OPENAI_API_KEY, OPENAI_MODEL
+    global client, TELEGRAM_BOT_TOKEN, OPENAI_API_KEY, OPENAI_MODEL, chat_history
     global ALLOWED_TELEGRAM_USER_IDS, CONVERSATIONS_FILE, SYSTEM_PROMPT, conversations
     TELEGRAM_BOT_TOKEN = settings.telegram_bot_token
     OPENAI_API_KEY = settings.openai_api_key
@@ -57,6 +61,11 @@ def initialize(settings: Settings, openai_client=None) -> None:
         .read_text(encoding="utf-8")
     )
     conversations = load_conversations()
+    chat_history = ChatHistory(
+        settings.data_dir / "chat_log.db",
+        sensitive_values=(settings.telegram_bot_token or "", settings.openai_api_key or ""),
+    )
+    chat_history.initialize()
 
 
 SUPPORTED_EXTENSIONS = {
@@ -617,6 +626,46 @@ async def new_conversation(
 # ОБЫЧНЫЙ ТЕКСТ
 # =========================================================
 
+async def export_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_allowed(update):
+        await deny_access(update)
+        return
+    await export_history(update, chat_history)
+
+
+async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_allowed(update):
+        await deny_access(update)
+        return
+    await show_stats(update, chat_history)
+
+
+async def logged_request(update, content, message_type, text=None, filename=None):
+    """Record accepted input and generated answer without storing file bytes."""
+    user = update.effective_user
+    metadata = dict(
+        telegram_user_id=user.id,
+        telegram_username=getattr(user, "username", None),
+        chat_id=update.effective_chat.id,
+        message_type=message_type,
+        filename=filename,
+    )
+    conversation_id = conversations.get(str(user.id))
+    try:
+        conversation_id = await get_conversation_id(user.id)
+    finally:
+        await asyncio.to_thread(
+            chat_history.record, **metadata, conversation_id=conversation_id,
+            role="user", text=text,
+        )
+    result = await ask_openai(user.id, content)
+    await asyncio.to_thread(
+        chat_history.record, **metadata, conversation_id=conversation_id,
+        role="assistant", text=result[0],
+    )
+    return result
+
+
 async def handle_text(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
@@ -646,14 +695,15 @@ async def handle_text(
             answer,
             generated_files,
             generated_images,
-        ) = await ask_openai(
-            user.id,
+        ) = await logged_request(
+            update,
             [
                 {
                     "type": "input_text",
                     "text": text,
                 }
             ],
+            message_type="text", text=text, filename=None,
         )
 
         await send_result(
@@ -739,8 +789,8 @@ async def handle_photo(
             answer,
             generated_files,
             generated_images,
-        ) = await ask_openai(
-            user.id,
+        ) = await logged_request(
+            update,
             [
                 {
                     "type": "input_image",
@@ -755,6 +805,7 @@ async def handle_photo(
                     "text": prompt,
                 },
             ],
+            message_type="photo", text=message.caption, filename=None,
         )
 
         await send_result(
@@ -890,8 +941,8 @@ async def handle_document(
             answer,
             generated_files,
             generated_images,
-        ) = await ask_openai(
-            user.id,
+        ) = await logged_request(
+            update,
             [
                 {
                     "type": "input_file",
@@ -906,6 +957,7 @@ async def handle_document(
                     "text": prompt,
                 },
             ],
+            message_type="document", text=message.caption, filename=file_name,
         )
 
         await send_result(
@@ -958,6 +1010,9 @@ def build_application(settings: Settings, openai_client=None) -> Application:
             new_conversation,
         )
     )
+
+    application.add_handler(CommandHandler("export", export_command))
+    application.add_handler(CommandHandler("stats", stats_command))
 
     # Фото
 
