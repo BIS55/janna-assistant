@@ -1,0 +1,28 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Runtime data
+data/
+*.db
+*.sqlite
+*.sqlite3
+logs/
+*.log
+
+# macOS
+.DS_Store
+
+# Temporary backup files
+src/**/bot_backup.py
+src/**/bot_before_*.py
+src/**/bot_v*.py

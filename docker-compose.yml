@@ -1,0 +1,11 @@
+services:
+  janna-assistant:
+    build: .
+    container_name: janna-assistant
+    restart: unless-stopped
+
+    env_file:
+      - .env
+
+    volumes:
+      - ./data:/app/data
