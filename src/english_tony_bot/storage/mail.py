@@ -26,6 +26,13 @@ CREATE TABLE IF NOT EXISTS mail_messages (
 """
 
 
+AI_COLUMNS = {
+    "ai_category": "TEXT", "ai_priority": "TEXT", "ai_summary": "TEXT",
+    "ai_suggested_action": "TEXT", "ai_analyzed_at": "TEXT", "ai_model": "TEXT",
+    "telegram_presented_at": "TEXT", "ai_requested": "INTEGER NOT NULL DEFAULT 0",
+}
+
+
 class MailStore:
     def __init__(self, path: Path):
         self.path = path
@@ -34,6 +41,14 @@ class MailStore:
         connection = sqlite3.connect(self.path, timeout=0.5)
         try:
             connection.executescript(SCHEMA)
+            columns = {row[1] for row in connection.execute("PRAGMA table_info(mail_messages)")}
+            if not AI_COLUMNS.keys() <= columns:
+                with connection:
+                    connection.execute("BEGIN IMMEDIATE")
+                    columns = {row[1] for row in connection.execute("PRAGMA table_info(mail_messages)")}
+                    for name, sql_type in AI_COLUMNS.items():
+                        if name not in columns:
+                            connection.execute(f"ALTER TABLE mail_messages ADD COLUMN {name} {sql_type}")
         except Exception:
             connection.close()
             raise
@@ -45,19 +60,53 @@ class MailStore:
                 "SELECT uid FROM mail_messages WHERE mailbox = ?", (mailbox,),
             )}
 
-    def save_new(self, mailbox: str, messages: list) -> list:
+    def save_new(self, mailbox: str, messages: list, *, request_analysis: bool = False) -> list:
         new = []
         with closing(self._connect()) as connection, connection:
             for message in messages:
                 cursor = connection.execute(
-                    """INSERT OR IGNORE INTO mail_messages VALUES
-                    (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    """INSERT OR IGNORE INTO mail_messages
+                    (mailbox, uid, message_id, from_address, from_name, subject,
+                     received_at, fetched_at, to_addresses, text_body, html_body,
+                     attachments_json, ai_requested)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (mailbox, message.uid, message.message_id, message.from_address,
                      message.from_name, message.subject, message.date,
                      datetime.now(timezone.utc).isoformat(), message.to,
                      message.text_body, message.html_body,
-                     json.dumps([asdict(item) for item in message.attachments], ensure_ascii=False)),
+                     json.dumps([asdict(item) for item in message.attachments], ensure_ascii=False), int(request_analysis)),
                 )
                 if cursor.rowcount:
                     new.append(message)
         return new
+
+    def pending(self, mailbox: str, limit: int = 10, *, preferred_uids=()) -> list[dict]:
+        with closing(self._connect()) as connection:
+            connection.row_factory = sqlite3.Row
+            order = "fetched_at, uid"
+            preferred = tuple(preferred_uids)
+            if preferred:
+                placeholders = ",".join("?" for _ in preferred)
+                order = f"CASE WHEN uid IN ({placeholders}) THEN 0 ELSE 1 END, " + order
+            return [dict(row) for row in connection.execute(
+                f"""SELECT * FROM mail_messages WHERE mailbox = ? AND ai_requested = 1
+                AND (ai_analyzed_at IS NULL OR telegram_presented_at IS NULL)
+                ORDER BY {order} LIMIT ?""", (mailbox, *preferred, limit),
+            )]
+
+    def save_analysis(self, mailbox: str, uid: int, analysis, model: str) -> None:
+        with closing(self._connect()) as connection, connection:
+            connection.execute(
+                """UPDATE mail_messages SET ai_category=?, ai_priority=?, ai_summary=?,
+                ai_suggested_action=?, ai_analyzed_at=?, ai_model=?
+                WHERE mailbox=? AND uid=? AND ai_analyzed_at IS NULL""",
+                (analysis.category, analysis.priority, analysis.summary,
+                 analysis.suggested_action, datetime.now(timezone.utc).isoformat(), model, mailbox, uid),
+            )
+
+    def mark_presented(self, mailbox: str, uid: int) -> None:
+        with closing(self._connect()) as connection, connection:
+            connection.execute(
+                "UPDATE mail_messages SET telegram_presented_at=? WHERE mailbox=? AND uid=?",
+                (datetime.now(timezone.utc).isoformat(), mailbox, uid),
+            )
