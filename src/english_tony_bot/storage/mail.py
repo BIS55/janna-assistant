@@ -39,6 +39,9 @@ DRAFT_COLUMNS = {
 }
 
 
+DELIVERY_COLUMNS = {"delivery_requested": "INTEGER NOT NULL DEFAULT 0"}
+
+
 class MailStore:
     def __init__(self, path: Path):
         self.path = path
@@ -48,11 +51,12 @@ class MailStore:
         try:
             connection.executescript(SCHEMA)
             columns = {row[1] for row in connection.execute("PRAGMA table_info(mail_messages)")}
-            if not (AI_COLUMNS.keys() | DRAFT_COLUMNS.keys()) <= columns:
+            migration_columns = AI_COLUMNS | DRAFT_COLUMNS | DELIVERY_COLUMNS
+            if not migration_columns.keys() <= columns:
                 with connection:
                     connection.execute("BEGIN IMMEDIATE")
                     columns = {row[1] for row in connection.execute("PRAGMA table_info(mail_messages)")}
-                    for name, sql_type in (AI_COLUMNS | DRAFT_COLUMNS).items():
+                    for name, sql_type in migration_columns.items():
                         if name not in columns:
                             connection.execute(f"ALTER TABLE mail_messages ADD COLUMN {name} {sql_type}")
         except Exception:
@@ -74,8 +78,8 @@ class MailStore:
                     """INSERT OR IGNORE INTO mail_messages
                     (mailbox, uid, message_id, from_address, from_name, subject,
                      received_at, fetched_at, to_addresses, text_body, html_body,
-                     attachments_json, ai_requested)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                     attachments_json, ai_requested, delivery_requested)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)""",
                     (mailbox, message.uid, message.message_id, message.from_address,
                      message.from_name, message.subject, message.date,
                      datetime.now(timezone.utc).isoformat(), message.to,
@@ -137,3 +141,18 @@ class MailStore:
                 WHERE mailbox=? AND uid=? AND ai_requested=1 AND ai_category='question'""",
                 (mailbox, uid),
             )
+
+
+    def pending_delivery(self, mailbox: str, limit: int = 10, *, preferred_uids=()) -> list[dict]:
+        with closing(self._connect()) as connection:
+            connection.row_factory = sqlite3.Row
+            preferred = tuple(preferred_uids)
+            order = "fetched_at, uid"
+            if preferred:
+                placeholders = ",".join("?" for _ in preferred)
+                order = f"CASE WHEN uid IN ({placeholders}) THEN 0 ELSE 1 END, " + order
+            return [dict(row) for row in connection.execute(
+                f"""SELECT * FROM mail_messages WHERE mailbox=? AND delivery_requested=1
+                AND telegram_presented_at IS NULL ORDER BY {order} LIMIT ?""",
+                (mailbox, *preferred, limit),
+            )]

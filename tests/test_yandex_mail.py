@@ -304,7 +304,7 @@ class MailHandlerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_date_formatting_without_system_tzdata(self):
         from zoneinfo import ZoneInfoNotFoundError
-        with patch("english_tony_bot.mail_handlers.ZoneInfo", side_effect=ZoneInfoNotFoundError):
+        with patch("english_tony_bot.services.mail_rendering.ZoneInfo", side_effect=ZoneInfoNotFoundError):
             await bot.mail_check_command(self.update, None)
         self.assertIn("12.10.2026 13:45", self.update.message.reply_text.await_args.args[0])
 

@@ -23,6 +23,7 @@ from .integrations.yandex_mail import YandexMailGateway
 from .mail_handlers import MailChecker, check_mail
 from .services.mail_classifier import MailClassifier
 from .services.mail_reply_drafter import MailReplyDrafter
+from .services.mail_watcher import MailWatcher, start_mail_watcher, stop_mail_watcher
 from .storage.mail import MailStore
 from .history_handlers import export_history, show_stats
 from .storage.chat_history import ChatHistory
@@ -1042,8 +1043,12 @@ def build_application(settings: Settings, openai_client=None) -> Application:
         .token(
             TELEGRAM_BOT_TOKEN
         )
+        .post_init(start_mail_watcher)
+        .post_stop(stop_mail_watcher)
+        .post_shutdown(stop_mail_watcher)
         .build()
     )
+    application.bot_data["mail_watcher"] = MailWatcher(mail_checker, application.bot, settings)
 
     # Команды
 
