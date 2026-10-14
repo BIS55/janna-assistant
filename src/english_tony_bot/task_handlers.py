@@ -64,10 +64,12 @@ async def handle_tasks(update, context, store, command):
                 text = (f"Задача #{task_id} отменена; перевод в выполненные недоступен."
                         if task["status"] == "cancelled" else f"✅ Задача #{task_id} выполнена:\n{task['title']}")
             else:
+                source = ("Создано вручную" if task["source_type"] == "manual" else
+                          f"📨 «{task['source_subject'] or 'Без темы'}»\n{task['source_sender'] or 'Не указан'}")
                 text = (f"📌 Задача #{task_id}\n\n{task['title']}\n\n"
                         f"Статус: {STATUS_LABELS[task['status']]}\nПриоритет: {PRIORITY_LABELS[task['priority']]}\n"
                         f"Срок: {deadline(task)}\n\nОписание:\n{task['description'] or 'Нет дополнительных деталей.'}\n\n"
-                        f"Источник:\n📨 «{task['source_subject'] or 'Без темы'}»\n{task['source_sender'] or 'Не указан'}")
+                        f"Источник:\n{source}")
     except Exception as error:
         logger.warning("Task operation failed (%s)", type(error).__name__)
         await update.message.reply_text("⚠️ Список задач временно недоступен.")

@@ -12,6 +12,7 @@
 <body>
   <main>
     <header><div><p class="eyebrow">Janna Assistant</p><h1>Задачи</h1></div><button id="refresh" class="icon" aria-label="Обновить задачи">↻</button></header>
+    <button id="create-task" class="primary">＋ Новая задача</button>
     <section class="metrics" aria-label="Сводка задач">
       <button class="metric" data-filter="overdue"><strong id="count-overdue">—</strong><span>🔴 Просрочено</span></button>
       <button class="metric" data-filter="today"><strong id="count-today">—</strong><span>🟠 Сегодня</span></button>
@@ -23,6 +24,7 @@
       <button data-filter="all" aria-pressed="true">Все</button><button data-filter="today" aria-pressed="false">Сегодня</button>
       <button data-filter="overdue" aria-pressed="false">Просрочено</button><button data-filter="upcoming" aria-pressed="false">Ближайшие</button>
       <button data-filter="no_date" aria-pressed="false">Без срока</button><button data-filter="in_progress" aria-pressed="false">В работе</button><button data-filter="waiting" aria-pressed="false">Ожидают</button>
+      <button data-filter="done" aria-pressed="false">Выполненные</button><button data-filter="cancelled" aria-pressed="false">Отменённые</button>
     </nav>
     <div id="notice" role="status" aria-live="polite">Загружаем задачи…</div>
     <button id="retry" hidden>Повторить</button>
@@ -34,7 +36,23 @@
     <h2 id="detail-title"></h2><p id="detail-meta" class="muted"></p>
     <h3>Описание</h3><p id="detail-description" class="prewrap"></p>
     <h3>Источник</h3><p id="detail-source" class="prewrap"></p>
+    <button id="edit-task">✏️ Изменить</button>
+    <button id="reload-detail" hidden>Обновить карточку</button>
     <p id="detail-error" role="status"></p><div id="detail-actions" class="actions"></div>
+  </dialog>
+  <dialog id="editor" aria-labelledby="editor-title">
+    <h2 id="editor-title">Новая задача</h2>
+    <form id="task-form">
+      <label for="task-title">Название *</label><input id="task-title" name="title" required maxlength="250">
+      <label for="task-description">Описание</label><textarea id="task-description" name="description" maxlength="3000" rows="5"></textarea>
+      <label for="task-date">Срок</label><input type="date" id="task-date" name="due_date">
+      <label for="task-priority">Приоритет</label><select id="task-priority" name="priority">
+        <option value="low">Низкий</option><option value="normal" selected>Обычный</option><option value="high">Высокий</option>
+      </select>
+      <p id="form-error" role="status" aria-live="polite"></p>
+      <button type="button" id="reload-form" hidden>Обновить данные формы</button>
+      <div class="actions"><button type="button" id="cancel-form">Отмена</button><button type="submit" id="save-task" class="primary">Создать</button></div>
+    </form>
   </dialog>
 </body>
 </html>

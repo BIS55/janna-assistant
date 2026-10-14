@@ -10,10 +10,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 
 from ..services.task_dates import today_moscow
-from ..storage.tasks import TaskStore
+from ..storage.tasks import TaskConflict, TaskStore
 from .auth import ForbiddenUser, InvalidInitData, validate_init_data
 from .config import WebSettings
-from .schemas import Dashboard, StatusChange, TaskFilter, TaskList, TaskView
+from .schemas import Dashboard, StatusChange, TaskFilter, TaskList, TaskView, TaskCreate, TaskEdit
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +48,10 @@ def create_app(settings=None, store=None):
         logger.warning("Task API failed (%s)", type(error).__name__)
         return JSONResponse({"detail": "Сервис задач временно недоступен"}, status_code=503)
 
+    @api.exception_handler(TaskConflict)
+    async def conflict(request, error):
+        return JSONResponse({"detail": "Задача уже была изменена. Обновите карточку и повторите."}, status_code=409)
+
     api.add_exception_handler(sqlite3.Error, failure)
     api.add_exception_handler(OSError, failure)
 
@@ -77,6 +81,18 @@ def create_app(settings=None, store=None):
         rows, total = store.filtered(today_moscow(), filter, limit)
         return TaskList(tasks=[TaskView.model_validate(row) for row in rows], total=total)
 
+    @api.post("/api/tasks", response_model=TaskView, status_code=201, dependencies=[Depends(authenticate)])
+    def create_task(change: TaskCreate):
+        return TaskView.model_validate(store.create_manual(**change.model_dump()))
+
+    @api.patch("/api/tasks/{task_id}", response_model=TaskView, dependencies=[Depends(authenticate)])
+    def edit_task(task_id: Annotated[int, Path(ge=1, le=2**63 - 1)], change: TaskEdit):
+        fields = change.model_dump(exclude_unset=True, exclude={"expected_updated_at"})
+        row = store.update(task_id, fields, change.expected_updated_at)
+        if row is None:
+            raise HTTPException(404, "Задача не найдена")
+        return TaskView.model_validate(row)
+
     @api.get("/api/tasks/{task_id}", response_model=TaskView, dependencies=[Depends(authenticate)])
     def task(task_id: Annotated[int, Path(ge=1, le=2**63 - 1)]):
         row = store.get(task_id)
@@ -86,7 +102,7 @@ def create_app(settings=None, store=None):
 
     @api.patch("/api/tasks/{task_id}/status", response_model=TaskView, dependencies=[Depends(authenticate)])
     def change_status(task_id: Annotated[int, Path(ge=1, le=2**63 - 1)], change: StatusChange):
-        row = store.set_status(task_id, change.status)
+        row = store.set_status(task_id, change.status, change.expected_updated_at)
         if row is None:
             raise HTTPException(404, "Задача не найдена")
         return TaskView.model_validate(row)
