@@ -39,9 +39,11 @@ class TaskStore:
         return value
 
     def _connect(self):
-        connection = sqlite3.connect(self.path, timeout=0.5)
+        connection = sqlite3.connect(self.path, timeout=5.0)
         try:
             connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA busy_timeout=5000")
+            connection.execute("PRAGMA journal_mode=WAL")
             connection.executescript(SCHEMA)
         except Exception:
             connection.close()
@@ -106,5 +108,50 @@ class TaskStore:
             now = datetime.now(timezone.utc).isoformat()
             connection.execute("""UPDATE tasks SET status='done', updated_at=?, completed_at=?
                                 WHERE id=? AND status NOT IN ('done','cancelled')""", (now, now, task_id))
+            row = connection.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            return dict(row) if row else None
+
+
+    def filtered(self, today, task_filter="all", limit=50):
+        predicates = {
+            "all": "1=1", "today": "due_date = :today", "overdue": "due_date < :today",
+            "upcoming": "due_date > :today", "no_date": "due_date IS NULL",
+            "in_progress": "status = 'in_progress'", "waiting": "status = 'waiting'",
+        }
+        if task_filter not in predicates:
+            raise ValueError("Invalid task filter")
+        where = "status NOT IN ('done','cancelled') AND " + predicates[task_filter]
+        params = {"today": today, "limit": max(1, min(limit, 100))}
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN")
+            total = connection.execute(f"SELECT COUNT(*) FROM tasks WHERE {where}", params).fetchone()[0]
+            rows = connection.execute(
+                f"""SELECT * FROM tasks WHERE {where} ORDER BY
+                CASE WHEN due_date < :today THEN 0 WHEN due_date = :today THEN 1
+                WHEN due_date IS NOT NULL THEN 2 ELSE 3 END, due_date, id LIMIT :limit""", params,
+            ).fetchall()
+            return [dict(row) for row in rows], total
+
+    def dashboard(self, today):
+        with closing(self._connect()) as connection:
+            return dict(connection.execute(
+                """SELECT COUNT(*) AS active,
+                COUNT(CASE WHEN due_date < ? THEN 1 END) AS overdue,
+                COUNT(CASE WHEN due_date = ? THEN 1 END) AS today,
+                COUNT(CASE WHEN status='in_progress' THEN 1 END) AS in_progress,
+                COUNT(CASE WHEN status='waiting' THEN 1 END) AS waiting
+                FROM tasks WHERE status NOT IN ('done','cancelled')""", (today, today),
+            ).fetchone())
+
+    def set_status(self, task_id, status):
+        if status not in {"new", "in_progress", "waiting", "done", "cancelled"}:
+            raise ValueError("Invalid task status")
+        with closing(self._connect()) as connection, connection:
+            now = datetime.now(timezone.utc).isoformat()
+            connection.execute(
+                """UPDATE tasks SET status=?, updated_at=?, completed_at=?
+                WHERE id=? AND status != ?""",
+                (status, now, now if status == "done" else None, task_id, status),
+            )
             row = connection.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
             return dict(row) if row else None

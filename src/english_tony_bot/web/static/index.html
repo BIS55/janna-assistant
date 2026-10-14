@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>Задачи · Janna Assistant</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="https://telegram.org/js/telegram-web-app.js" defer></script>
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><div><p class="eyebrow">Janna Assistant</p><h1>Задачи</h1></div><button id="refresh" class="icon" aria-label="Обновить задачи">↻</button></header>
+    <section class="metrics" aria-label="Сводка задач">
+      <button class="metric" data-filter="overdue"><strong id="count-overdue">—</strong><span>🔴 Просрочено</span></button>
+      <button class="metric" data-filter="today"><strong id="count-today">—</strong><span>🟠 Сегодня</span></button>
+      <button class="metric" data-filter="in_progress"><strong id="count-in_progress">—</strong><span>▶ В работе</span></button>
+      <button class="metric" data-filter="waiting"><strong id="count-waiting">—</strong><span>⏳ Ожидают</span></button>
+    </section>
+    <div class="section-heading"><h2>Рабочий список</h2><span id="total">—</span></div>
+    <nav id="filters" aria-label="Фильтр задач">
+      <button data-filter="all" aria-pressed="true">Все</button><button data-filter="today" aria-pressed="false">Сегодня</button>
+      <button data-filter="overdue" aria-pressed="false">Просрочено</button><button data-filter="upcoming" aria-pressed="false">Ближайшие</button>
+      <button data-filter="no_date" aria-pressed="false">Без срока</button><button data-filter="in_progress" aria-pressed="false">В работе</button><button data-filter="waiting" aria-pressed="false">Ожидают</button>
+    </nav>
+    <div id="notice" role="status" aria-live="polite">Загружаем задачи…</div>
+    <button id="retry" hidden>Повторить</button>
+    <section id="tasks" aria-label="Задачи"></section>
+    <p id="list-note" class="muted"></p>
+  </main>
+  <dialog id="detail" aria-labelledby="detail-title">
+    <div class="detail-top"><span class="eyebrow">Карточка задачи</span><button id="close-detail" class="icon" aria-label="Закрыть карточку">×</button></div>
+    <h2 id="detail-title"></h2><p id="detail-meta" class="muted"></p>
+    <h3>Описание</h3><p id="detail-description" class="prewrap"></p>
+    <h3>Источник</h3><p id="detail-source" class="prewrap"></p>
+    <p id="detail-error" role="status"></p><div id="detail-actions" class="actions"></div>
+  </dialog>
+</body>
+</html>

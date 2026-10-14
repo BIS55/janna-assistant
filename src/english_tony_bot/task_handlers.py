@@ -2,23 +2,15 @@
 
 import asyncio
 import logging
-from datetime import date, datetime, timedelta, timezone
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from datetime import date
 
 from .services.mail_rendering import _compact, send_text
+from .services.task_dates import today_moscow
 
 logger = logging.getLogger(__name__)
 STATUS_LABELS = {"new": "🆕 Новая", "in_progress": "В работе", "waiting": "Ожидает",
                  "done": "✅ Выполнена", "cancelled": "Отменена"}
 PRIORITY_LABELS = {"low": "Низкий", "normal": "🟡 Обычный", "high": "Высокий"}
-
-
-def today_moscow():
-    try:
-        zone = ZoneInfo("Europe/Moscow")
-    except ZoneInfoNotFoundError:
-        zone = timezone(timedelta(hours=3))
-    return datetime.now(zone).date().isoformat()
 
 
 def deadline(task):
