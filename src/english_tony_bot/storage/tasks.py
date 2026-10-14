@@ -2,8 +2,15 @@
 
 import sqlite3
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+from ..services.task_fields import validate_fields
+
+
+class TaskConflict(Exception):
+    """The task changed since the client last read it."""
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tasks (
@@ -117,10 +124,11 @@ class TaskStore:
             "all": "1=1", "today": "due_date = :today", "overdue": "due_date < :today",
             "upcoming": "due_date > :today", "no_date": "due_date IS NULL",
             "in_progress": "status = 'in_progress'", "waiting": "status = 'waiting'",
+            "done": "status = 'done'", "cancelled": "status = 'cancelled'",
         }
         if task_filter not in predicates:
             raise ValueError("Invalid task filter")
-        where = "status NOT IN ('done','cancelled') AND " + predicates[task_filter]
+        where = predicates[task_filter] if task_filter in {"done", "cancelled"} else "status NOT IN ('done','cancelled') AND " + predicates[task_filter]
         params = {"today": today, "limit": max(1, min(limit, 100))}
         with closing(self._connect()) as connection, connection:
             connection.execute("BEGIN")
@@ -143,15 +151,61 @@ class TaskStore:
                 FROM tasks WHERE status NOT IN ('done','cancelled')""", (today, today),
             ).fetchone())
 
-    def set_status(self, task_id, status):
+    @staticmethod
+    def _timestamp(previous=None):
+        now = datetime.now(timezone.utc)
+        if previous is not None:
+            now = max(now, datetime.fromisoformat(previous) + timedelta(microseconds=1))
+        return now.isoformat()
+
+    def create_manual(self, title, description="", priority="normal", due_date=None):
+        fields = validate_fields(dict(title=title, description=description, priority=priority, due_date=due_date))
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(self._connect()) as connection, connection:
+            now = self._timestamp()
+            cursor = connection.execute(
+                """INSERT INTO tasks (title, description, priority, due_date, status,
+                source_type, created_at, updated_at) VALUES (?,?,?,?,'new','manual',?,?)""",
+                (self._clean(fields['title']), self._clean(fields['description']), priority, due_date, now, now),
+            )
+            return dict(connection.execute("SELECT * FROM tasks WHERE id=?", (cursor.lastrowid,)).fetchone())
+
+    def update(self, task_id, fields, expected_updated_at):
+        fields = validate_fields(fields)
+        with closing(self._connect()) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if row is None:
+                return None
+            if row['updated_at'] != expected_updated_at:
+                raise TaskConflict()
+            # An explicit null also clears an unparsed relative deadline.
+            if 'due_date' in fields and (fields['due_date'] != row['due_date'] or fields['due_date'] is None):
+                fields['due_text'] = None
+            for key in ('title', 'description'):
+                if key in fields:
+                    fields[key] = self._clean(fields[key])
+            fields['updated_at'] = self._timestamp(row['updated_at'])
+            assignments = ', '.join(f'{key}=?' for key in fields)
+            connection.execute(f"UPDATE tasks SET {assignments} WHERE id=? AND updated_at=?",
+                               (*fields.values(), task_id, expected_updated_at))
+            return dict(connection.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone())
+
+    def set_status(self, task_id, status, expected_updated_at=None):
         if status not in {"new", "in_progress", "waiting", "done", "cancelled"}:
             raise ValueError("Invalid task status")
         with closing(self._connect()) as connection, connection:
-            now = datetime.now(timezone.utc).isoformat()
-            connection.execute(
-                """UPDATE tasks SET status=?, updated_at=?, completed_at=?
-                WHERE id=? AND status != ?""",
-                (status, now, now if status == "done" else None, task_id, status),
-            )
+            connection.execute("BEGIN IMMEDIATE")
             row = connection.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
-            return dict(row) if row else None
+            if row is None:
+                return None
+            if expected_updated_at is not None and row['updated_at'] != expected_updated_at:
+                raise TaskConflict()
+            if row['status'] == status:
+                return dict(row)
+            now = self._timestamp(row['updated_at'])
+            connection.execute(
+                "UPDATE tasks SET status=?, updated_at=?, completed_at=? WHERE id=?",
+                (status, now, now if status == 'done' else None, task_id),
+            )
+            return dict(connection.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone())
