@@ -21,6 +21,7 @@ from telegram.ext import (
 from .config import Settings
 from .integrations.yandex_mail import YandexMailGateway
 from .mail_handlers import MailChecker, check_mail
+from .services.mail_classifier import MailClassifier
 from .storage.mail import MailStore
 from .history_handlers import export_history, show_stats
 from .storage.chat_history import ChatHistory
@@ -86,6 +87,11 @@ def initialize(settings: Settings, openai_client=None) -> None:
             username=settings.yandex_imap_username, app_password=settings.yandex_imap_app_password,
         ),
         MailStore(settings.data_dir / "mail.db"),
+        classifier=MailClassifier(
+            client, settings.openai_model,
+            sensitive_values=(settings.telegram_bot_token, settings.openai_api_key,
+                              settings.yandex_imap_app_password, str(settings.data_dir.resolve()), str(Path.cwd())),
+        ) if settings.mail_ai_classification_enabled else None,
     )
 
 

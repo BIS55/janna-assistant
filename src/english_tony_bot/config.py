@@ -15,6 +15,7 @@ class Settings:
     allowed_telegram_user_ids: frozenset[str] = frozenset()
     data_dir: Path = Path("data")
     save_uploads: bool = True
+    mail_ai_classification_enabled: bool = True
     yandex_mail_enabled: bool = False
     yandex_imap_host: str = "imap.yandex.com"
     yandex_imap_port: int = 993
@@ -29,6 +30,7 @@ class Settings:
         except ValueError:
             mail_port = 0  # Report mail-only failure when checking; bot stays usable.
         return cls(
+            mail_ai_classification_enabled=os.getenv("MAIL_AI_CLASSIFICATION_ENABLED", "true").strip().lower() in {"true", "1", "yes", "on"},
             yandex_mail_enabled=os.getenv("YANDEX_MAIL_ENABLED", "false").strip().lower() in {"true", "1", "yes", "on"},
             yandex_imap_host=os.getenv("YANDEX_IMAP_HOST", "imap.yandex.com"),
             yandex_imap_port=mail_port,

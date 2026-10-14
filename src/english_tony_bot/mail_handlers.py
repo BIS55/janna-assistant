@@ -7,19 +7,28 @@ from email.utils import parsedate_to_datetime
 from threading import Lock
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .services.mail_classifier import MailAnalysis
+
 logger = logging.getLogger(__name__)
 
 
 class MailChecker:
-    def __init__(self, gateway, store):
+    def __init__(self, gateway, store, classifier=None):
         self.gateway = gateway
         self.store = store
         self._lock = Lock()
+        self.classifier = classifier
+        self.delivery_lock = asyncio.Lock()
 
-    def check(self):
+    def prepare(self):
         with self._lock:
             mailbox, messages = self.gateway.fetch_new(self.store.known_uids)
-            return self.store.save_new(mailbox, messages)
+            new = self.store.save_new(mailbox, messages, request_analysis=self.classifier is not None)
+            pending = self.store.pending(mailbox, preferred_uids=[mail.uid for mail in new]) if self.classifier else []
+            return mailbox, new, pending
+
+    def check(self):
+        return self.prepare()[1]
 
 
 def _compact(value: str, limit: int = 160) -> str:
@@ -41,6 +50,60 @@ def _date(value: str) -> str:
         return "Дата не указана"
 
 
+CATEGORY_LABELS = {
+    "question": "❓ Тип: Вопрос", "task": "✅ Тип: Задача",
+    "information": "ℹ️ Тип: Информация", "irrelevant": "🚫 Тип: Нерелевантное",
+}
+PRIORITY_LABELS = {"low": "низкий", "normal": "обычный", "high": "высокий"}
+
+
+async def _send_text(message, text):
+    # Bound UTF-16 units too, so emoji cannot overflow Telegram's limit.
+    chunk, units = [], 0
+    for character in text:
+        size = 2 if ord(character) > 0xFFFF else 1
+        if units + size > 4000:
+            await message.reply_text("".join(chunk), parse_mode=None)
+            chunk, units = [], 0
+        chunk.append(character)
+        units += size
+    if chunk:
+        await message.reply_text("".join(chunk), parse_mode=None)
+
+
+def _mail_block(mail, analysis):
+    sender = _compact(mail["from_name"] or mail["from_address"] or "Неизвестный отправитель", 100)
+    header = (f"📨 Новое письмо\n\nОт: {sender}\n"
+              f"Тема: {_compact(mail['subject']) or '(без темы)'}\n{_date(mail['received_at'])}")
+    if analysis is None:
+        return header + "\n\n⚠️ AI-анализ временно недоступен."
+    return (header + f"\n\n{CATEGORY_LABELS[analysis.category]}\n"
+            f"⚡ Приоритет: {PRIORITY_LABELS[analysis.priority]}\n\n"
+            f"Кратко:\n{analysis.summary}\n\nПредлагаемое действие:\n{analysis.suggested_action}")
+
+
+async def _analysis(checker, mailbox, mail):
+    try:
+        if mail["ai_analyzed_at"]:
+            return MailAnalysis.from_dict({
+                "category": mail["ai_category"], "priority": mail["ai_priority"],
+                "summary": mail["ai_summary"], "suggested_action": mail["ai_suggested_action"],
+            })
+        analysis = await checker.classifier.classify(mail)
+        await asyncio.to_thread(checker.store.save_analysis, mailbox, mail["uid"], analysis, checker.classifier.model)
+        return analysis
+    except Exception as error:
+        logger.warning("Mail analysis failed (%s)", type(error).__name__)
+        return None
+
+
+async def _mark_presented(checker, mailbox, uid):
+    try:
+        await asyncio.to_thread(checker.store.mark_presented, mailbox, uid)
+    except Exception as error:
+        logger.warning("Mail presentation state failed (%s)", type(error).__name__)
+
+
 async def check_mail(update, checker, *, enabled: bool):
     if update.effective_chat.id != update.effective_user.id:
         await update.message.reply_text("🔒 Проверка почты доступна только в личном чате с ботом.")
@@ -48,14 +111,24 @@ async def check_mail(update, checker, *, enabled: bool):
     if not enabled:
         await update.message.reply_text("📭 Интеграция с Яндекс.Почтой отключена.")
         return
-    try:
-        messages = await asyncio.to_thread(checker.check)
-    except Exception as error:
-        logger.warning("Mail check failed (%s)", type(error).__name__)
-        await update.message.reply_text("⚠️ Не удалось проверить почту.")
-        return
-    lines = [f"📬 Новые письма: {len(messages)}"]
-    for index, message in enumerate(messages, 1):
-        sender = _compact(message.from_name or message.from_address or "Неизвестный отправитель", 100)
-        lines.append(f"\n{index}. {sender}\nТема: {_compact(message.subject) or '(без темы)'}\n{_date(message.date)}")
-    await update.message.reply_text("\n".join(lines), parse_mode=None)
+    # Serialize the complete fetch/analyze/present cycle inside this bot process.
+    async with checker.delivery_lock:
+        try:
+            mailbox, messages, pending = await asyncio.to_thread(checker.prepare)
+        except Exception as error:
+            logger.warning("Mail check failed (%s)", type(error).__name__)
+            await update.message.reply_text("⚠️ Не удалось проверить почту.")
+            return
+        if checker.classifier is not None and pending:
+            for mail in pending:
+                analysis = await _analysis(checker, mailbox, mail)
+                await _send_text(update.message, _mail_block(mail, analysis))
+                await _mark_presented(checker, mailbox, mail["uid"])
+            return
+        lines = [f"📬 Новые письма: {len(messages)}"]
+        for index, message in enumerate(messages, 1):
+            sender = _compact(message.from_name or message.from_address or "Неизвестный отправитель", 100)
+            lines.append(f"\n{index}. {sender}\nТема: {_compact(message.subject) or '(без темы)'}\n{_date(message.date)}")
+        await _send_text(update.message, "\n".join(lines))
+        for message in messages:
+            await _mark_presented(checker, mailbox, message.uid)
