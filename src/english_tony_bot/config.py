@@ -15,11 +15,25 @@ class Settings:
     allowed_telegram_user_ids: frozenset[str] = frozenset()
     data_dir: Path = Path("data")
     save_uploads: bool = True
+    yandex_mail_enabled: bool = False
+    yandex_imap_host: str = "imap.yandex.com"
+    yandex_imap_port: int = 993
+    yandex_imap_username: str | None = field(default=None, repr=False)
+    yandex_imap_app_password: str | None = field(default=None, repr=False)
 
     @classmethod
     def from_env(cls) -> "Settings":
         load_dotenv()
+        try:
+            mail_port = int(os.getenv("YANDEX_IMAP_PORT", "993"))
+        except ValueError:
+            mail_port = 0  # Report mail-only failure when checking; bot stays usable.
         return cls(
+            yandex_mail_enabled=os.getenv("YANDEX_MAIL_ENABLED", "false").strip().lower() in {"true", "1", "yes", "on"},
+            yandex_imap_host=os.getenv("YANDEX_IMAP_HOST", "imap.yandex.com"),
+            yandex_imap_port=mail_port,
+            yandex_imap_username=os.getenv("YANDEX_IMAP_USERNAME"),
+            yandex_imap_app_password=os.getenv("YANDEX_IMAP_APP_PASSWORD"),
             save_uploads=os.getenv("SAVE_UPLOADS", "true").strip().lower() in {"true", "1", "yes", "on"},
             telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN"),
             openai_api_key=os.getenv("OPENAI_API_KEY"),

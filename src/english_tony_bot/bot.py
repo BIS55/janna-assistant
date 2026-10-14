@@ -19,6 +19,9 @@ from telegram.ext import (
 )
 
 from .config import Settings
+from .integrations.yandex_mail import YandexMailGateway
+from .mail_handlers import MailChecker, check_mail
+from .storage.mail import MailStore
 from .history_handlers import export_history, show_stats
 from .storage.chat_history import ChatHistory
 from .storage.uploads import UploadStore
@@ -40,11 +43,14 @@ SYSTEM_PROMPT = ""
 conversations = {}
 chat_history = None
 upload_store = None
+mail_checker = None
+mail_enabled = False
 
 
 def initialize(settings: Settings, openai_client=None) -> None:
     """Prepare one bot process; injected clients allow offline tests."""
     global client, TELEGRAM_BOT_TOKEN, OPENAI_API_KEY, OPENAI_MODEL, chat_history, upload_store
+    global mail_checker, mail_enabled
     global ALLOWED_TELEGRAM_USER_IDS, CONVERSATIONS_FILE, SYSTEM_PROMPT, conversations
     TELEGRAM_BOT_TOKEN = settings.telegram_bot_token
     OPENAI_API_KEY = settings.openai_api_key
@@ -71,6 +77,15 @@ def initialize(settings: Settings, openai_client=None) -> None:
     upload_store = UploadStore(
         settings.data_dir, max_size_bytes=MAX_FILE_SIZE, enabled=settings.save_uploads,
         sensitive_values=(settings.telegram_bot_token or "", settings.openai_api_key or ""),
+    )
+
+    mail_enabled = settings.yandex_mail_enabled
+    mail_checker = MailChecker(
+        YandexMailGateway(
+            host=settings.yandex_imap_host, port=settings.yandex_imap_port,
+            username=settings.yandex_imap_username, app_password=settings.yandex_imap_app_password,
+        ),
+        MailStore(settings.data_dir / "mail.db"),
     )
 
 
@@ -632,6 +647,15 @@ async def new_conversation(
 # ОБЫЧНЫЙ ТЕКСТ
 # =========================================================
 
+async def mail_check_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    # Unlike legacy chat access, mail access never permits an empty whitelist.
+    user = update.effective_user
+    if not user or str(user.id) not in ALLOWED_TELEGRAM_USER_IDS:
+        await deny_access(update)
+        return
+    await check_mail(update, mail_checker, enabled=mail_enabled)
+
+
 async def export_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_allowed(update):
         await deny_access(update)
@@ -1027,6 +1051,7 @@ def build_application(settings: Settings, openai_client=None) -> Application:
 
     application.add_handler(CommandHandler("export", export_command))
     application.add_handler(CommandHandler("stats", stats_command))
+    application.add_handler(CommandHandler("mail_check", mail_check_command))
 
     # Фото
 

@@ -158,11 +158,12 @@ with patch('dotenv.load_dotenv', side_effect=AssertionError('dotenv at import'))
             self.assertIs(bot.build_application(settings), instance)
         initialize.assert_called_once_with(settings, None)
         handlers = [call.args[0] for call in instance.add_handler.call_args_list]
-        self.assertEqual([h.callback for h in handlers], [bot.start, bot.new_conversation, bot.export_command, bot.stats_command, bot.handle_photo, bot.handle_document, bot.handle_text])
+        self.assertEqual([h.callback for h in handlers], [bot.start, bot.new_conversation, bot.export_command, bot.stats_command, bot.mail_check_command, bot.handle_photo, bot.handle_document, bot.handle_text])
         self.assertEqual(handlers[0].commands, frozenset({"start"}))
         self.assertEqual(handlers[1].commands, frozenset({"new"}))
         self.assertEqual(handlers[2].commands, frozenset({"export"}))
         self.assertEqual(handlers[3].commands, frozenset({"stats"}))
+        self.assertEqual(handlers[4].commands, frozenset({"mail_check"}))
         instance.add_error_handler.assert_called_once_with(bot.error_handler)
 
     def test_console_entry_point_delegates_to_bot(self):
