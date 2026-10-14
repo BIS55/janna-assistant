@@ -7,6 +7,13 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 
+def _integer(value: str, default=None):
+    try:
+        return int(value)
+    except ValueError:
+        return default
+
+
 @dataclass(frozen=True)
 class Settings:
     telegram_bot_token: str | None = field(default=None, repr=False)
@@ -17,6 +24,9 @@ class Settings:
     save_uploads: bool = True
     mail_ai_classification_enabled: bool = True
     mail_reply_signature: str = "С уважением,\nЖанна Викторовна"
+    mail_auto_check_enabled: bool = False
+    mail_auto_check_interval_seconds: int = 60
+    mail_notification_chat_id: int | None = field(default=None, repr=False)
     yandex_mail_enabled: bool = False
     yandex_imap_host: str = "imap.yandex.com"
     yandex_imap_port: int = 993
@@ -31,6 +41,9 @@ class Settings:
         except ValueError:
             mail_port = 0  # Report mail-only failure when checking; bot stays usable.
         return cls(
+            mail_auto_check_enabled=os.getenv("MAIL_AUTO_CHECK_ENABLED", "false").strip().lower() in {"true", "1", "yes", "on"},
+            mail_auto_check_interval_seconds=min(86400, max(30, _integer(os.getenv("MAIL_AUTO_CHECK_INTERVAL_SECONDS", "60"), 60))),
+            mail_notification_chat_id=_integer(os.getenv("MAIL_NOTIFICATION_CHAT_ID", "")),
             mail_reply_signature=os.getenv("MAIL_REPLY_SIGNATURE", "С уважением,\nЖанна Викторовна").replace("\\n", "\n"),
             mail_ai_classification_enabled=os.getenv("MAIL_AI_CLASSIFICATION_ENABLED", "true").strip().lower() in {"true", "1", "yes", "on"},
             yandex_mail_enabled=os.getenv("YANDEX_MAIL_ENABLED", "false").strip().lower() in {"true", "1", "yes", "on"},
