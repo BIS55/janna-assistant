@@ -40,6 +40,7 @@ DRAFT_COLUMNS = {
 
 
 DELIVERY_COLUMNS = {"delivery_requested": "INTEGER NOT NULL DEFAULT 0"}
+TASK_COLUMNS = {"task_requested": "INTEGER NOT NULL DEFAULT 0", "task_extracted_at": "TEXT", "task_model": "TEXT"}
 
 
 class MailStore:
@@ -51,7 +52,7 @@ class MailStore:
         try:
             connection.executescript(SCHEMA)
             columns = {row[1] for row in connection.execute("PRAGMA table_info(mail_messages)")}
-            migration_columns = AI_COLUMNS | DRAFT_COLUMNS | DELIVERY_COLUMNS
+            migration_columns = AI_COLUMNS | DRAFT_COLUMNS | DELIVERY_COLUMNS | TASK_COLUMNS
             if not migration_columns.keys() <= columns:
                 with connection:
                     connection.execute("BEGIN IMMEDIATE")
@@ -90,13 +91,15 @@ class MailStore:
                     new.append(message)
         return new
 
-    def pending(self, mailbox: str, limit: int = 10, *, preferred_uids=(), include_drafts: bool = False) -> list[dict]:
+    def pending(self, mailbox: str, limit: int = 10, *, preferred_uids=(), include_drafts: bool = False, include_tasks: bool = False) -> list[dict]:
         with closing(self._connect()) as connection:
             connection.row_factory = sqlite3.Row
             draft_condition = ""
             if include_drafts:
                 # Only explicitly requested drafts retry; migrated rows stay idle.
                 draft_condition = " OR (reply_requested = 1 AND reply_drafted_at IS NULL)"
+            if include_tasks:
+                draft_condition += " OR (task_requested = 1 AND task_extracted_at IS NULL)"
             order = "fetched_at, uid"
             preferred = tuple(preferred_uids)
             if preferred:
@@ -156,3 +159,15 @@ class MailStore:
                 AND telegram_presented_at IS NULL ORDER BY {order} LIMIT ?""",
                 (mailbox, *preferred, limit),
             )]
+
+
+    def request_task_extraction(self, mailbox, uid):
+        with closing(self._connect()) as connection, connection:
+            connection.execute("""UPDATE mail_messages SET task_requested=1
+                                WHERE mailbox=? AND uid=? AND ai_requested=1 AND ai_category='task'""", (mailbox, uid))
+
+    def mark_tasks_extracted(self, mailbox, uid, extracted_at, model):
+        with closing(self._connect()) as connection, connection:
+            connection.execute("""UPDATE mail_messages SET task_extracted_at=?, task_model=?, telegram_presented_at=NULL
+                                WHERE mailbox=? AND uid=? AND ai_requested=1 AND ai_category='task'
+                                AND task_extracted_at IS NULL""", (extracted_at, model, mailbox, uid))

@@ -23,6 +23,9 @@ from .integrations.yandex_mail import YandexMailGateway
 from .mail_handlers import MailChecker, check_mail
 from .services.mail_classifier import MailClassifier
 from .services.mail_reply_drafter import MailReplyDrafter
+from .services.task_extractor import TaskExtractor
+from .storage.tasks import TaskStore
+from .task_handlers import handle_tasks
 from .services.mail_watcher import MailWatcher, start_mail_watcher, stop_mail_watcher
 from .storage.mail import MailStore
 from .history_handlers import export_history, show_stats
@@ -48,12 +51,13 @@ chat_history = None
 upload_store = None
 mail_checker = None
 mail_enabled = False
+task_store = None
 
 
 def initialize(settings: Settings, openai_client=None) -> None:
     """Prepare one bot process; injected clients allow offline tests."""
     global client, TELEGRAM_BOT_TOKEN, OPENAI_API_KEY, OPENAI_MODEL, chat_history, upload_store
-    global mail_checker, mail_enabled
+    global mail_checker, mail_enabled, task_store
     global ALLOWED_TELEGRAM_USER_IDS, CONVERSATIONS_FILE, SYSTEM_PROMPT, conversations
     TELEGRAM_BOT_TOKEN = settings.telegram_bot_token
     OPENAI_API_KEY = settings.openai_api_key
@@ -82,6 +86,10 @@ def initialize(settings: Settings, openai_client=None) -> None:
         sensitive_values=(settings.telegram_bot_token or "", settings.openai_api_key or ""),
     )
 
+    task_store = TaskStore(
+        settings.data_dir / "tasks.db",
+        sensitive_values=(settings.telegram_bot_token, settings.openai_api_key, settings.yandex_imap_app_password),
+    )
     mail_enabled = settings.yandex_mail_enabled
     mail_checker = MailChecker(
         YandexMailGateway(
@@ -99,6 +107,12 @@ def initialize(settings: Settings, openai_client=None) -> None:
             sensitive_values=(settings.telegram_bot_token, settings.openai_api_key,
                               settings.yandex_imap_app_password, str(settings.data_dir.resolve()), str(Path.cwd())),
         ) if settings.mail_ai_classification_enabled else None,
+        task_extractor=TaskExtractor(
+            client, settings.openai_model,
+            sensitive_values=(settings.telegram_bot_token, settings.openai_api_key,
+                              settings.yandex_imap_app_password, str(settings.data_dir.resolve()), str(Path.cwd())),
+        ) if settings.mail_ai_classification_enabled else None,
+        task_store=task_store,
     )
 
 
@@ -660,10 +674,33 @@ async def new_conversation(
 # ОБЫЧНЫЙ ТЕКСТ
 # =========================================================
 
+def is_workspace_allowed(update):
+    user = update.effective_user
+    return user is not None and str(user.id) in ALLOWED_TELEGRAM_USER_IDS
+
+
+async def _task_command(update, context, command):
+    if not is_workspace_allowed(update):
+        await deny_access(update)
+        return
+    await handle_tasks(update, context, task_store, command)
+
+
+async def tasks_command(update, context):
+    await _task_command(update, context, "tasks")
+
+
+async def task_command(update, context):
+    await _task_command(update, context, "task")
+
+
+async def done_command(update, context):
+    await _task_command(update, context, "done")
+
+
 async def mail_check_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     # Unlike legacy chat access, mail access never permits an empty whitelist.
-    user = update.effective_user
-    if not user or str(user.id) not in ALLOWED_TELEGRAM_USER_IDS:
+    if not is_workspace_allowed(update):
         await deny_access(update)
         return
     await check_mail(update, mail_checker, enabled=mail_enabled)
@@ -1069,6 +1106,9 @@ def build_application(settings: Settings, openai_client=None) -> Application:
     application.add_handler(CommandHandler("export", export_command))
     application.add_handler(CommandHandler("stats", stats_command))
     application.add_handler(CommandHandler("mail_check", mail_check_command))
+    application.add_handler(CommandHandler("tasks", tasks_command))
+    application.add_handler(CommandHandler("task", task_command))
+    application.add_handler(CommandHandler("done", done_command))
 
     # Фото
 

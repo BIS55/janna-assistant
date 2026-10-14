@@ -1,6 +1,6 @@
 """Telegram-safe rendering shared by manual and background mail processing."""
 
-from datetime import timedelta, timezone
+from datetime import date, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -45,7 +45,7 @@ async def send_text(send, text):
         await send("".join(chunk), parse_mode=None)
 
 
-def _mail_block(mail, analysis, draft=None, *, draft_expected=False):
+def _mail_block(mail, analysis, draft=None, *, draft_expected=False, tasks=None, tasks_expected=False):
     sender = _compact(mail["from_name"] or mail["from_address"] or "Неизвестный отправитель", 100)
     header = (f"📨 Новое письмо\n\nОт: {sender}\n"
               f"Тема: {_compact(mail['subject']) or '(без темы)'}\n{_date(mail['received_at'])}")
@@ -54,6 +54,16 @@ def _mail_block(mail, analysis, draft=None, *, draft_expected=False):
     text = (header + f"\n\n{CATEGORY_LABELS[analysis.category]}\n"
             f"⚡ Приоритет: {PRIORITY_LABELS[analysis.priority]}\n\n"
             f"Кратко:\n{analysis.summary}")
+    if tasks_expected:
+        if tasks is None:
+            return text + "\n\n⚠️ Не удалось добавить задачу в список. Повторим позже."
+        if not tasks:
+            return text + "\n\nКонкретные задачи не выделены."
+        lines = [text, f"\n📋 Добавлено задач: {len(tasks)}"]
+        for task in tasks:
+            due = date.fromisoformat(task["due_date"]).strftime("%d.%m.%Y") if task["due_date"] else task["due_text"]
+            lines.append(f"\n#{task['id']} {_compact(task['title'], 250)}" + (f"\nСрок: {due}" if due else ""))
+        return "\n".join(lines)
     if draft_expected:
         if draft is not None:
             return text + f"\n\nПредлагаемый ответ:\n\n{draft.reply_text}"
