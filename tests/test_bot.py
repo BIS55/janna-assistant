@@ -162,11 +162,11 @@ with patch('dotenv.load_dotenv', side_effect=AssertionError('dotenv at import'))
             instance = builder.build.return_value
             self.assertIs(bot.build_application(settings), instance)
         initialize.assert_called_once_with(settings, None)
-        builder.post_init.assert_called_once_with(bot.start_mail_watcher)
+        builder.post_init.assert_called_once_with(bot.post_init)
         builder.post_stop.assert_called_once_with(bot.stop_mail_watcher)
         builder.post_shutdown.assert_called_once_with(bot.stop_mail_watcher)
         handlers = [call.args[0] for call in instance.add_handler.call_args_list]
-        self.assertEqual([h.callback for h in handlers], [bot.start, bot.new_conversation, bot.export_command, bot.stats_command, bot.mail_check_command, bot.tasks_command, bot.task_command, bot.done_command, bot.handle_photo, bot.handle_document, bot.handle_text])
+        self.assertEqual([h.callback for h in handlers], [bot.start, bot.new_conversation, bot.export_command, bot.stats_command, bot.mail_check_command, bot.tasks_command, bot.task_command, bot.done_command, bot.panel_command, bot.handle_photo, bot.handle_document, bot.handle_text])
         self.assertEqual(handlers[0].commands, frozenset({"start"}))
         self.assertEqual(handlers[1].commands, frozenset({"new"}))
         self.assertEqual(handlers[2].commands, frozenset({"export"}))

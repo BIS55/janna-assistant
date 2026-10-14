@@ -27,6 +27,9 @@ class Settings:
     mail_auto_check_enabled: bool = False
     mail_auto_check_interval_seconds: int = 60
     mail_notification_chat_id: int | None = field(default=None, repr=False)
+    mini_app_enabled: bool = False
+    mini_app_url: str = field(default="", repr=False)
+    mini_app_auth_max_age_seconds: int = 3600
     yandex_mail_enabled: bool = False
     yandex_imap_host: str = "imap.yandex.com"
     yandex_imap_port: int = 993
@@ -41,6 +44,9 @@ class Settings:
         except ValueError:
             mail_port = 0  # Report mail-only failure when checking; bot stays usable.
         return cls(
+            mini_app_enabled=os.getenv("MINI_APP_ENABLED", "false").strip().lower() in {"true", "1", "yes", "on"},
+            mini_app_url=os.getenv("MINI_APP_URL", ""),
+            mini_app_auth_max_age_seconds=max(1, min(86400, _integer(os.getenv("MINI_APP_AUTH_MAX_AGE_SECONDS", "3600"), 3600))),
             mail_auto_check_enabled=os.getenv("MAIL_AUTO_CHECK_ENABLED", "false").strip().lower() in {"true", "1", "yes", "on"},
             mail_auto_check_interval_seconds=min(86400, max(30, _integer(os.getenv("MAIL_AUTO_CHECK_INTERVAL_SECONDS", "60"), 60))),
             mail_notification_chat_id=_integer(os.getenv("MAIL_NOTIFICATION_CHAT_ID", "")),

@@ -473,3 +473,99 @@ telegram_presented_at; она выставляется только после �
 Пока нет ручного создания/редактирования, кнопок, reminders, календаря, сводок,
 recurring tasks, semantic deduplication между разными письмами или автоматического
 выполнения. Email не отправляется, SMTP и изменение IMAP-флагов не добавлены.
+
+
+## Telegram Mini App
+
+Task Dashboard: Telegram → Mini App → отдельный FastAPI-процесс → общий
+`data/tasks.db`. Это только просмотр задач и изменение статусов; почта,
+AI-чат, создание/редактирование задач и напоминания в веб-интерфейсе отсутствуют.
+Существующие `/tasks`, `/task` и `/done` остаются доступны.
+
+Настройки бота и web-процесса:
+
+```ini
+MINI_APP_ENABLED=false
+MINI_APP_URL=
+MINI_APP_AUTH_MAX_AGE_SECONDS=3600
+```
+
+По умолчанию интеграция выключена. `MINI_APP_URL` должен быть внешним HTTPS URL
+без credentials и fragment. Web-процесс читает только окружение, не загружает
+`.env` самостоятельно; Docker Compose передаёт ему лишь Telegram token,
+whitelist, `DATA_DIR` и настройки включения/возраста авторизации. OpenAI и
+Яндекс credentials web-процессу не передаются. Он не импортирует и не запускает
+Telegram polling, IMAP watcher или OpenAI-клиент.
+
+Доступ разрешён только явно указанным `ALLOWED_TELEGRAM_USER_IDS`; пустой
+whitelist закрывает панель. Разрешённые пользователи видят общее рабочее
+пространство задач, как в существующих Telegram-командах. Клиент отправляет
+исходный `Telegram.WebApp.initData` только в заголовке `Authorization: tma …`.
+Backend проверяет HMAC-SHA256 с bot token через constant-time comparison,
+подписанный user ID, whitelist и `auth_date` (по умолчанию не старше часа;
+допуск будущего времени — 60 секунд). `initDataUnsafe` не используется.
+При истечении авторизации нужно закрыть и заново открыть панель в Telegram.
+InitData и задачи не сохраняются в browser storage; service worker отсутствует.
+
+После включения и настройки HTTPS URL бот регистрирует кнопку меню
+«📋 Панель» отдельно для каждого корректного числового ID whitelist.
+Глобальное меню не меняется. Ошибка регистрации одной кнопки не блокирует
+запуск бота или mail watcher. Команда `/panel` работает только в личном чате
+для whitelist и отправляет WebApp-кнопку; при выключенной/ненастроенной
+интеграции сообщает об этом без вывода URL.
+
+Оба процесса используют один `TaskStore`, короткие SQLite-соединения,
+WAL и `busy_timeout=5000`. Схема и существующие записи сохраняются;
+`tasks.db-wal`/`tasks.db-shm` остаются в persistent `data/`. Обновление статуса
+атомарно; повтор того же статуса не меняет timestamp. `done` устанавливает
+`completed_at`, другой статус очищает его. Telegram и web видят изменения
+при следующем чтении/refresh. `/done` по-прежнему не завершает отменённую задачу.
+Не копируйте открытую WAL-базу отдельно от её runtime-файлов: используйте
+SQLite backup API или остановку обоих процессов для согласованной копии.
+
+API (кроме `/health`, все требуют подписанную авторизацию):
+
+- `GET /health` — безопасный `{"status":"ok"}`, без проверки секретов/БД.
+- `GET /api/dashboard` — счётчики активных задач.
+- `GET /api/tasks?filter=all&limit=50` — активные задачи; лимит 1–100,
+  фильтры `all`, `today`, `overdue`, `upcoming`, `no_date`, `in_progress`, `waiting`.
+- `GET /api/tasks/{id}` — детали без технических mailbox/UID/item index.
+- `PATCH /api/tasks/{id}/status` — JSON с `status`: `new`, `in_progress`,
+  `waiting`, `done` или `cancelled`.
+
+Даты dashboard считаются по Москве. Статика поставляется внутри wheel/sdist.
+Ответы используют `no-store`, `nosniff`, `no-referrer` и CSP с официальным
+Telegram SDK. Доступ к `data/` через HTTP отсутствует. Uvicorn access log
+отключён, ошибки приложения содержат только технический тип исключения.
+Не включайте логирование Authorization, query string или тела запроса
+в будущем reverse proxy/наблюдаемости.
+
+### Запуск web и подключение HTTPS после merge
+
+Compose добавляет независимый `janna-web` из того же image, с общим
+`./data:/app/data`. Порт опубликован только на `127.0.0.1:8080`; остановка
+web не останавливает бота. Для обычного запуска сохранён прежний deployment:
+
+```bash
+docker compose up -d --build --remove-orphans
+docker compose ps
+curl http://127.0.0.1:8080/health
+```
+
+В списке контейнеров должны быть `janna-assistant` и `janna-web`. Проверка
+health не означает, что Mini App включён: при `MINI_APP_ENABLED=false`
+авторизованный API закрыт, кнопки не регистрируются.
+
+Для изолированной локальной проверки web без Telegram/OpenAI/IMAP:
+
+```bash
+uv run --frozen uvicorn english_tony_bot.web.app:app --host 127.0.0.1 --port 8080 --no-access-log --ws none
+```
+
+Чтобы открыть Mini App из Telegram после merge, отдельно настройте домен,
+действительный HTTPS-сертификат и reverse proxy к локальному порту 8080.
+Reverse proxy и сертификаты этот PR не устанавливает; публичный порт 8080
+открывать не нужно. Затем задайте HTTPS `MINI_APP_URL`, непустой whitelist и
+`MINI_APP_ENABLED=true` в production `.env` и пересоздайте оба контейнера.
+Не публикуйте `.env` и не меняйте production `data/`. Сам merge интеграцию
+не включает. Проверки разработки не обращаются к реальным внешним API.

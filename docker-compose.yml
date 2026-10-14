@@ -9,3 +9,19 @@ services:
 
     volumes:
       - ./data:/app/data
+
+  janna-web:
+    build: .
+    container_name: janna-web
+    restart: unless-stopped
+    command: ["uv", "run", "--frozen", "uvicorn", "english_tony_bot.web.app:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log", "--ws", "none"]
+    environment:
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      ALLOWED_TELEGRAM_USER_IDS: ${ALLOWED_TELEGRAM_USER_IDS:-}
+      DATA_DIR: /app/data
+      MINI_APP_ENABLED: ${MINI_APP_ENABLED:-false}
+      MINI_APP_AUTH_MAX_AGE_SECONDS: ${MINI_APP_AUTH_MAX_AGE_SECONDS:-3600}
+    volumes:
+      - ./data:/app/data
+    ports:
+      - "127.0.0.1:8080:8080"
