@@ -8,23 +8,27 @@ from threading import Lock
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .services.mail_classifier import MailAnalysis
+from .services.mail_reply_drafter import MailReplyDraft
 
 logger = logging.getLogger(__name__)
 
 
 class MailChecker:
-    def __init__(self, gateway, store, classifier=None):
+    def __init__(self, gateway, store, classifier=None, drafter=None):
         self.gateway = gateway
         self.store = store
         self._lock = Lock()
         self.classifier = classifier
+        self.drafter = drafter
         self.delivery_lock = asyncio.Lock()
 
     def prepare(self):
         with self._lock:
             mailbox, messages = self.gateway.fetch_new(self.store.known_uids)
             new = self.store.save_new(mailbox, messages, request_analysis=self.classifier is not None)
-            pending = self.store.pending(mailbox, preferred_uids=[mail.uid for mail in new]) if self.classifier else []
+            pending = self.store.pending(
+                mailbox, preferred_uids=[mail.uid for mail in new], include_drafts=self.drafter is not None,
+            ) if self.classifier else []
             return mailbox, new, pending
 
     def check(self):
@@ -71,15 +75,20 @@ async def _send_text(message, text):
         await message.reply_text("".join(chunk), parse_mode=None)
 
 
-def _mail_block(mail, analysis):
+def _mail_block(mail, analysis, draft=None, *, draft_expected=False):
     sender = _compact(mail["from_name"] or mail["from_address"] or "Неизвестный отправитель", 100)
     header = (f"📨 Новое письмо\n\nОт: {sender}\n"
               f"Тема: {_compact(mail['subject']) or '(без темы)'}\n{_date(mail['received_at'])}")
     if analysis is None:
         return header + "\n\n⚠️ AI-анализ временно недоступен."
-    return (header + f"\n\n{CATEGORY_LABELS[analysis.category]}\n"
+    text = (header + f"\n\n{CATEGORY_LABELS[analysis.category]}\n"
             f"⚡ Приоритет: {PRIORITY_LABELS[analysis.priority]}\n\n"
-            f"Кратко:\n{analysis.summary}\n\nПредлагаемое действие:\n{analysis.suggested_action}")
+            f"Кратко:\n{analysis.summary}")
+    if draft_expected:
+        if draft is not None:
+            return text + f"\n\nПредлагаемый ответ:\n\n{draft.reply_text}"
+        return text + "\n\n⚠️ Проект ответа временно не удалось подготовить."
+    return text + f"\n\nПредлагаемое действие:\n{analysis.suggested_action}"
 
 
 async def _analysis(checker, mailbox, mail):
@@ -94,6 +103,19 @@ async def _analysis(checker, mailbox, mail):
         return analysis
     except Exception as error:
         logger.warning("Mail analysis failed (%s)", type(error).__name__)
+        return None
+
+
+async def _reply_draft(checker, mailbox, mail, analysis):
+    try:
+        if mail["reply_drafted_at"]:
+            return MailReplyDraft.from_dict({"reply_text": mail["reply_draft"]})
+        await asyncio.to_thread(checker.store.request_reply_draft, mailbox, mail["uid"])
+        draft = await checker.drafter.draft(mail, analysis)
+        await asyncio.to_thread(checker.store.save_reply_draft, mailbox, mail["uid"], draft, checker.drafter.model)
+        return draft
+    except Exception as error:
+        logger.warning("Mail reply draft failed (%s)", type(error).__name__)
         return None
 
 
@@ -122,7 +144,10 @@ async def check_mail(update, checker, *, enabled: bool):
         if checker.classifier is not None and pending:
             for mail in pending:
                 analysis = await _analysis(checker, mailbox, mail)
-                await _send_text(update.message, _mail_block(mail, analysis))
+                draft_expected = (checker.drafter is not None and analysis is not None
+                                  and analysis.category == "question" and mail["ai_requested"] == 1)
+                draft = await _reply_draft(checker, mailbox, mail, analysis) if draft_expected else None
+                await _send_text(update.message, _mail_block(mail, analysis, draft, draft_expected=draft_expected))
                 await _mark_presented(checker, mailbox, mail["uid"])
             return
         lines = [f"📬 Новые письма: {len(messages)}"]

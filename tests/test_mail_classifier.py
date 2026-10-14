@@ -371,6 +371,18 @@ class MailAiHandlerTests(unittest.IsolatedAsyncioTestCase):
         await self.check()
         self.client.responses.create.assert_awaited_once()
 
+    async def test_recovered_analysis_invalidates_previously_shown_failure_notice(self):
+        self.client.responses.create.side_effect = RuntimeError("temporary failure")
+        with self.assertLogs("english_tony_bot.mail_handlers", level="WARNING"):
+            await self.check()
+        self.assertIsNotNone(self.row()["telegram_presented_at"])
+        self.client.responses.create.side_effect = None
+        self.update.message.reply_text.side_effect = RuntimeError("delivery failed")
+        with self.assertRaises(RuntimeError):
+            await self.check()
+        self.assertIsNone(self.row()["telegram_presented_at"])
+        self.assertIsNotNone(self.row()["ai_analyzed_at"])
+
     async def test_classification_config_and_client_reuse(self):
         self.assertTrue(Settings().mail_ai_classification_enabled)
         with patch.dict(os.environ, {"MAIL_AI_CLASSIFICATION_ENABLED": "false"}), patch("english_tony_bot.config.load_dotenv"):
