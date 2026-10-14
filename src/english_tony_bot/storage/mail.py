@@ -33,6 +33,12 @@ AI_COLUMNS = {
 }
 
 
+DRAFT_COLUMNS = {
+    "reply_draft": "TEXT", "reply_drafted_at": "TEXT", "reply_model": "TEXT",
+    "reply_requested": "INTEGER NOT NULL DEFAULT 0",
+}
+
+
 class MailStore:
     def __init__(self, path: Path):
         self.path = path
@@ -42,11 +48,11 @@ class MailStore:
         try:
             connection.executescript(SCHEMA)
             columns = {row[1] for row in connection.execute("PRAGMA table_info(mail_messages)")}
-            if not AI_COLUMNS.keys() <= columns:
+            if not (AI_COLUMNS.keys() | DRAFT_COLUMNS.keys()) <= columns:
                 with connection:
                     connection.execute("BEGIN IMMEDIATE")
                     columns = {row[1] for row in connection.execute("PRAGMA table_info(mail_messages)")}
-                    for name, sql_type in AI_COLUMNS.items():
+                    for name, sql_type in (AI_COLUMNS | DRAFT_COLUMNS).items():
                         if name not in columns:
                             connection.execute(f"ALTER TABLE mail_messages ADD COLUMN {name} {sql_type}")
         except Exception:
@@ -80,9 +86,13 @@ class MailStore:
                     new.append(message)
         return new
 
-    def pending(self, mailbox: str, limit: int = 10, *, preferred_uids=()) -> list[dict]:
+    def pending(self, mailbox: str, limit: int = 10, *, preferred_uids=(), include_drafts: bool = False) -> list[dict]:
         with closing(self._connect()) as connection:
             connection.row_factory = sqlite3.Row
+            draft_condition = ""
+            if include_drafts:
+                # Only explicitly requested drafts retry; migrated rows stay idle.
+                draft_condition = " OR (reply_requested = 1 AND reply_drafted_at IS NULL)"
             order = "fetched_at, uid"
             preferred = tuple(preferred_uids)
             if preferred:
@@ -90,7 +100,7 @@ class MailStore:
                 order = f"CASE WHEN uid IN ({placeholders}) THEN 0 ELSE 1 END, " + order
             return [dict(row) for row in connection.execute(
                 f"""SELECT * FROM mail_messages WHERE mailbox = ? AND ai_requested = 1
-                AND (ai_analyzed_at IS NULL OR telegram_presented_at IS NULL)
+                AND (ai_analyzed_at IS NULL OR telegram_presented_at IS NULL{draft_condition})
                 ORDER BY {order} LIMIT ?""", (mailbox, *preferred, limit),
             )]
 
@@ -98,7 +108,7 @@ class MailStore:
         with closing(self._connect()) as connection, connection:
             connection.execute(
                 """UPDATE mail_messages SET ai_category=?, ai_priority=?, ai_summary=?,
-                ai_suggested_action=?, ai_analyzed_at=?, ai_model=?
+                ai_suggested_action=?, ai_analyzed_at=?, ai_model=?, telegram_presented_at=NULL
                 WHERE mailbox=? AND uid=? AND ai_analyzed_at IS NULL""",
                 (analysis.category, analysis.priority, analysis.summary,
                  analysis.suggested_action, datetime.now(timezone.utc).isoformat(), model, mailbox, uid),
@@ -109,4 +119,21 @@ class MailStore:
             connection.execute(
                 "UPDATE mail_messages SET telegram_presented_at=? WHERE mailbox=? AND uid=?",
                 (datetime.now(timezone.utc).isoformat(), mailbox, uid),
+            )
+
+    def save_reply_draft(self, mailbox: str, uid: int, draft, model: str) -> None:
+        with closing(self._connect()) as connection, connection:
+            connection.execute(
+                """UPDATE mail_messages SET reply_draft=?, reply_drafted_at=?, reply_model=?, telegram_presented_at=NULL
+                WHERE mailbox=? AND uid=? AND ai_requested=1 AND ai_category='question'
+                AND reply_drafted_at IS NULL""",
+                (draft.reply_text, datetime.now(timezone.utc).isoformat(), model, mailbox, uid),
+            )
+
+    def request_reply_draft(self, mailbox: str, uid: int) -> None:
+        with closing(self._connect()) as connection, connection:
+            connection.execute(
+                """UPDATE mail_messages SET reply_requested=1
+                WHERE mailbox=? AND uid=? AND ai_requested=1 AND ai_category='question'""",
+                (mailbox, uid),
             )
